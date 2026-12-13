@@ -1,10 +1,7 @@
-/.*
-!/.gitignore
-!/.github/
-/bower_components/
-/node_modules/
 output/
-output.bak/
-package-lock.json
-/tmp/
-.psc-ide-port
+.spago/
+.build/
+.cache/
+.purmeta/
+spago.lock
+.DS_Store

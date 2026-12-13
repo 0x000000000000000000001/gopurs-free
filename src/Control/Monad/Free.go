@@ -1,39 +1,44 @@
-package Control_Monad_Free
+package free
 
 import "gopurs/output/gopurs_runtime"
 
+// Uses gopurs_runtime.Value and Apply for higher-kinded existential bind
+// continuations (Free f a sequences intermediate types b across BindLeaf.K).
+// Free values cross the FFI boundary as opaque *FreeObj handles.
+
+type bindTree interface {
+	isBindTree()
+}
+
 type FreeObj struct {
-	Tag       int // 0 = Pure, 1 = Bind
+	Tag       int // 0 = Pure, 1 = Lift
 	ValueOrFa gopurs_runtime.Value
-	Binds     any
+	Binds     bindTree
 }
 
 type BindLeaf struct {
 	K gopurs_runtime.Value
 }
 
+func (*BindLeaf) isBindTree() {}
+
 type BindNode struct {
-	Left  any
-	Right any
+	Left  bindTree
+	Right bindTree
 }
 
-func PureImpl(a gopurs_runtime.Value) any {
-	return &FreeObj{Tag: 0, ValueOrFa: a, Binds: nil}
+func (*BindNode) isBindTree() {}
+
+func PureImpl(a gopurs_runtime.Value) *FreeObj {
+	return &FreeObj{Tag: 0, ValueOrFa: a}
 }
 
-func LiftF(fa gopurs_runtime.Value) any {
-	return &FreeObj{Tag: 1, ValueOrFa: fa, Binds: nil}
+func LiftF(fa gopurs_runtime.Value) *FreeObj {
+	return &FreeObj{Tag: 1, ValueOrFa: fa}
 }
 
-func BindImpl(freeAny gopurs_runtime.Value, k gopurs_runtime.Value) any {
-	var free *FreeObj
-	if freeAny.Type == gopurs_runtime.TypeAny {
-		free = (*(*any)(freeAny.UnsafePtr)).(*FreeObj)
-	} else {
-		free = (*FreeObj)(freeAny.UnsafePtr) // Try direct unbox
-	}
-
-	var newBinds any
+func BindImpl(free *FreeObj, k gopurs_runtime.Value) *FreeObj {
+	var newBinds bindTree
 	if free.Binds == nil {
 		newBinds = &BindLeaf{K: k}
 	} else {
@@ -42,29 +47,32 @@ func BindImpl(freeAny gopurs_runtime.Value, k gopurs_runtime.Value) any {
 	return &FreeObj{Tag: free.Tag, ValueOrFa: free.ValueOrFa, Binds: newBinds}
 }
 
-func ResumePrime(k gopurs_runtime.Value, j gopurs_runtime.Value, fAny gopurs_runtime.Value) any {
-	var f *FreeObj
-	if fAny.Type == gopurs_runtime.TypeAny {
-		f = (*(*any)(fAny.UnsafePtr)).(*FreeObj)
-	} else {
-		f = (*FreeObj)(fAny.UnsafePtr)
+func unboxFree(v gopurs_runtime.Value) *FreeObj {
+	if f, ok := v.AnyVal().(*FreeObj); ok {
+		return f
 	}
+	return gopurs_runtime.Unbox[*FreeObj](v)
+}
 
+func ResumePrime(k, j gopurs_runtime.Value, f *FreeObj) gopurs_runtime.Value {
 	for {
 		if f.Tag == 0 { // Pure
 			curr := f.Binds
-			var stack []any
+			var stack []bindTree
 			var first gopurs_runtime.Value
 			hasFirst := false
 
 			for curr != nil {
-				if leaf, ok := curr.(*BindLeaf); ok {
-					first = leaf.K
+				switch node := curr.(type) {
+				case *BindLeaf:
+					first = node.K
 					hasFirst = true
-					break
-				} else if node, ok := curr.(*BindNode); ok {
+					curr = nil
+				case *BindNode:
 					stack = append(stack, node.Right)
 					curr = node.Left
+				default:
+					curr = nil
 				}
 			}
 
@@ -72,7 +80,7 @@ func ResumePrime(k gopurs_runtime.Value, j gopurs_runtime.Value, fAny gopurs_run
 				return gopurs_runtime.Apply(j, f.ValueOrFa)
 			}
 
-			var restBinds any
+			var restBinds bindTree
 			for _, s := range stack {
 				if restBinds == nil {
 					restBinds = s
@@ -81,15 +89,9 @@ func ResumePrime(k gopurs_runtime.Value, j gopurs_runtime.Value, fAny gopurs_run
 				}
 			}
 
-			f2Any := gopurs_runtime.Apply(first, f.ValueOrFa)
-			var f2 *FreeObj
-			if f2Any.Type == gopurs_runtime.TypeAny {
-				f2 = (*(*any)(f2Any.UnsafePtr)).(*FreeObj)
-			} else {
-				f2 = (*FreeObj)(f2Any.UnsafePtr)
-			}
+			f2 := unboxFree(gopurs_runtime.Apply(first, f.ValueOrFa))
 
-			var newBinds any
+			var newBinds bindTree
 			if f2.Binds == nil {
 				newBinds = restBinds
 			} else if restBinds == nil {
@@ -100,19 +102,11 @@ func ResumePrime(k gopurs_runtime.Value, j gopurs_runtime.Value, fAny gopurs_run
 
 			f = &FreeObj{Tag: f2.Tag, ValueOrFa: f2.ValueOrFa, Binds: newBinds}
 		} else { // Lift
-			cont := func(b gopurs_runtime.Value) gopurs_runtime.Value {
-				return gopurs_runtime.Box(&FreeObj{Tag: 0, ValueOrFa: b, Binds: f.Binds})
-			}
-			kfAny := gopurs_runtime.Apply(k, f.ValueOrFa)
-			
-			contWrapped := gopurs_runtime.Func(func(p0_0 gopurs_runtime.Value) gopurs_runtime.Value {
-				return cont(p0_0)
+			binds := f.Binds
+			cont := gopurs_runtime.Func(func(b gopurs_runtime.Value) gopurs_runtime.Value {
+				return gopurs_runtime.Any(&FreeObj{Tag: 0, ValueOrFa: b, Binds: binds})
 			})
-			return gopurs_runtime.Apply(kfAny, contWrapped)
+			return gopurs_runtime.Apply(gopurs_runtime.Apply(k, f.ValueOrFa), cont)
 		}
 	}
 }
-
-var BindNodeClass any = "BindNode"
-var BindLeafClass any = "BindLeaf"
-var FreeObjClass any = "FreeObj"

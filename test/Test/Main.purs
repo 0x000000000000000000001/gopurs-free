@@ -5,11 +5,17 @@ import Prelude
 import Effect (Effect)
 import Effect.Console (log)
 import Test.Control.Monad.Free.Coproduct as C
+import Test.Control.Monad.Free.Core as Core
 import Test.Control.Monad.Free.Stratified as S
 import Test.Control.Monad.Free.Teletype as T
 
 main :: Effect Unit
 main = do
+  log "Core"
+  Core.main
+
+  log ""
+
   log "Teletype"
   T.main
 
